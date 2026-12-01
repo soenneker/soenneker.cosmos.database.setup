@@ -46,6 +46,6 @@
 
     <ItemGroup>
         <PackageReference Include="Kevlar" Version="1.5.2" />
-        <PackageReference Include="Soenneker.Cosmos.Client" Version="11.0.3884" />
+        <PackageReference Include="Soenneker.Cosmos.Client" Version="11.0.3885" />
     </ItemGroup>
 </Project>
