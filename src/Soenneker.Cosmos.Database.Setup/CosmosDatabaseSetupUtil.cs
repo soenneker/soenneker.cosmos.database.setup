@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Kevlar;
+using Soenneker.Utils.Retry;
 using Soenneker.Cosmos.Client.Abstract;
 using Soenneker.Cosmos.Database.Setup.Abstract;
 using Soenneker.Extensions.Configuration;
@@ -23,7 +23,7 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
     private readonly ILogger<CosmosDatabaseSetupUtil> _logger;
     private readonly IConfiguration _config;
     private readonly ICosmosClientUtil _clientUtil;
-    private readonly Shield _retryShield;
+    private readonly RetryPolicy _retryPolicy;
 
     public CosmosDatabaseSetupUtil(IConfiguration config, ILogger<CosmosDatabaseSetupUtil> logger, ICosmosClientUtil clientUtil)
     {
@@ -31,25 +31,20 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
         _logger = logger;
         _clientUtil = clientUtil;
 
-        _retryShield = Shield.When<CosmosException>(static exception =>
-                                  exception.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or
-                                      HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable || (int) exception.StatusCode == 449)
-                              .Or<HttpRequestException>()
-                              .Or<TimeoutException>()
-                              .Retry(options =>
-                              {
-                                  options.MaxRetries = 5;
-                                  options.Backoff = Backoff.Custom(static attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt))
-                                      + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 1000)));
-                                  options.OnRetry = retry =>
-                                  {
-                                      _logger.LogWarning(retry.Exception,
-                                          "*** CosmosDatabaseSetupUtil *** Failed to ensure database ({databaseName}), trying again in {delay}s ... count: {retryCount}",
-                                          retry.Context.Properties.GetOrDefault(KevlarKeys.OperationKey, string.Empty), retry.Delay.TotalSeconds,
-                                          retry.AttemptNumber + 1);
-                                      return default;
-                                  };
-                              });
+        _retryPolicy = new RetryPolicy(5, Backoff.Custom(static attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt))
+            + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 1000))))
+        {
+            ShouldRetry = static ex => ex is HttpRequestException or TimeoutException ||
+                ex is CosmosException cosmos && (cosmos.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or
+                    HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable || (int) cosmos.StatusCode == 449),
+            OnRetry = retry =>
+            {
+                _logger.LogWarning(retry.Exception,
+                    "*** CosmosDatabaseSetupUtil *** Failed to ensure database ({databaseName}), trying again in {delay}s ... count: {retryCount}",
+                    retry.Context.OperationKey, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                return default;
+            }
+        };
     }
 
     public ValueTask<Microsoft.Azure.Cosmos.Database> Ensure(CancellationToken cancellationToken = default)
@@ -66,22 +61,15 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
         if (_logger.IsEnabled(LogLevel.Debug))
             _logger.LogDebug("Ensuring Cosmos database ({databaseName}) exists ... if not, creating", databaseName);
 
-        DatabaseResponse? databaseResponse = null;
-
         CosmosClient client = await _clientUtil.Get(endpoint, accountKey, cancellationToken).NoSync();
         ThroughputProperties databaseThroughput = GetDatabaseThroughput();
 
-        await _retryShield.ExecuteWithContextAsync(databaseName,
-                         static (name, properties) => properties.Set(KevlarKeys.OperationKey, name),
-                         async (_, context) =>
-                         {
-                             databaseResponse = await client.CreateDatabaseIfNotExistsAsync(databaseName, databaseThroughput,
-                                                         cancellationToken: context.CancellationToken)
-                                                            .NoSync();
-                             if (_logger.IsEnabled(LogLevel.Debug))
-                                 _logger.LogDebug("Ensured Cosmos database ({databaseName})", databaseName);
-                         }, cancellationToken)
-                         .NoSync();
+        DatabaseResponse? databaseResponse = await _retryPolicy.RunAsync(async token =>
+            await client.CreateDatabaseIfNotExistsAsync(databaseName, databaseThroughput, cancellationToken: token).NoSync(),
+            cancellationToken, operationKey: databaseName).NoSync();
+
+        if (_logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("Ensured Cosmos database ({databaseName})", databaseName);
 
         DatabaseResponse ensuredResponse = databaseResponse ??
                                             throw new InvalidOperationException($"Cosmos did not return a response while ensuring database '{databaseName}'.");
