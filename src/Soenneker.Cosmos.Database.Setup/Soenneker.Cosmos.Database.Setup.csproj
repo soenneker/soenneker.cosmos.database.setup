@@ -46,6 +46,6 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Utils.Retry" Version="11.0.3" />
-        <PackageReference Include="Soenneker.Cosmos.Client" Version="11.0.3948" />
+        <PackageReference Include="Soenneker.Cosmos.Client" Version="11.0.3950" />
     </ItemGroup>
 </Project>
