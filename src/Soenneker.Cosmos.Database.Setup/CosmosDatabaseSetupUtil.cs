@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -20,6 +21,10 @@ namespace Soenneker.Cosmos.Database.Setup;
 /// <inheritdoc cref="ICosmosDatabaseSetupUtil" />
 public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
 {
+    private static readonly Action<ILogger, int, string, Exception?> _logThroughput =
+        LoggerMessage.Define<int, string>(LogLevel.Debug, default, "Using Cosmos DB throughput ({throughput} RU - {throughputType})...",
+            new LogDefineOptions { SkipEnabledCheck = true });
+
     private readonly ILogger<CosmosDatabaseSetupUtil> _logger;
     private readonly IConfiguration _config;
     private readonly ICosmosClientUtil _clientUtil;
@@ -95,9 +100,18 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
         }
     }
 
+    private static int ParseThroughput(string value)
+    {
+        // Keep the converter fallback for hexadecimal values and its existing exception behavior.
+        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int throughput))
+            return throughput;
+
+        return (int)new System.ComponentModel.Int32Converter().ConvertFromInvariantString(value)!;
+    }
+
     private ThroughputProperties GetDatabaseThroughput()
     {
-        var throughput = (int)new System.ComponentModel.Int32Converter().ConvertFromInvariantString(_config.GetStringStrict("Azure:Cosmos:DatabaseThroughput"))!;
+        int throughput = ParseThroughput(_config.GetStringStrict("Azure:Cosmos:DatabaseThroughput"));
         var throughputType = _config.GetStringStrict("Azure:Cosmos:DatabaseThroughputType");
 
         ThroughputProperties properties = throughputType.EqualsIgnoreCase("autoscale")
@@ -105,7 +119,7 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
             : ThroughputProperties.CreateManualThroughput(throughput);
 
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Using Cosmos DB throughput ({throughput} RU - {throughputType})...", throughput, throughputType);
+            _logThroughput(_logger, throughput, throughputType, null);
         return properties;
     }
 
