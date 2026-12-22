@@ -21,6 +21,18 @@ namespace Soenneker.Cosmos.Database.Setup;
 /// <inheritdoc cref="ICosmosDatabaseSetupUtil" />
 public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
 {
+    private static readonly Action<ILogger, string?, double, int, Exception?> _logRetryDatabase =
+        LoggerMessage.Define<string?, double, int>(LogLevel.Warning, default,
+            "*** CosmosDatabaseSetupUtil *** Failed to ensure database ({databaseName}), trying again in {delay}s ... count: {retryCount}");
+
+    private static readonly Action<ILogger, string, Exception?> _logEnsuringDatabase =
+        LoggerMessage.Define<string>(LogLevel.Debug, default,
+            "Ensuring Cosmos database ({databaseName}) exists ... if not, creating");
+
+    private static readonly Action<ILogger, string, Exception?> _logEnsuredDatabase =
+        LoggerMessage.Define<string>(LogLevel.Debug, default,
+            "Ensured Cosmos database ({databaseName})");
+
     private static readonly Action<ILogger, int, string, Exception?> _logThroughput =
         LoggerMessage.Define<int, string>(LogLevel.Debug, default, "Using Cosmos DB throughput ({throughput} RU - {throughputType})...",
             new LogDefineOptions { SkipEnabledCheck = true });
@@ -44,9 +56,7 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
                     HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable || (int) cosmos.StatusCode == 449),
             OnRetry = retry =>
             {
-                _logger.LogWarning(retry.Exception,
-                    "*** CosmosDatabaseSetupUtil *** Failed to ensure database ({databaseName}), trying again in {delay}s ... count: {retryCount}",
-                    retry.Context.OperationKey, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                _logRetryDatabase(_logger, retry.Context.OperationKey, retry.Delay.TotalSeconds, retry.AttemptNumber + 1, retry.Exception);
                 return default;
             }
         };
@@ -64,7 +74,7 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
     public async ValueTask<Microsoft.Azure.Cosmos.Database> Ensure(string endpoint, string accountKey, string databaseName, CancellationToken cancellationToken = default)
     {
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Ensuring Cosmos database ({databaseName}) exists ... if not, creating", databaseName);
+            _logEnsuringDatabase(_logger, databaseName, null);
 
         CosmosClient client = await _clientUtil.Get(endpoint, accountKey, cancellationToken).NoSync();
         ThroughputProperties databaseThroughput = GetDatabaseThroughput();
@@ -74,7 +84,7 @@ public sealed class CosmosDatabaseSetupUtil : ICosmosDatabaseSetupUtil
             cancellationToken, operationKey: databaseName).NoSync();
 
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Ensured Cosmos database ({databaseName})", databaseName);
+            _logEnsuredDatabase(_logger, databaseName, null);
 
         DatabaseResponse ensuredResponse = databaseResponse ??
                                             throw new InvalidOperationException($"Cosmos did not return a response while ensuring database '{databaseName}'.");
